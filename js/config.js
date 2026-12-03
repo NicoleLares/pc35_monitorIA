@@ -1,20 +1,10 @@
 
 export const CONFIG = {
 
-    API_URL: "COLOCA_AQUI_TU_HTTP_API",
+    API_URL: "https://elkrackken.app.n8n.cloud/webhook/pc35-chat-rds",
 
-    WS_URL: "COLOCA_AQUI_TU_WEBSOCKET_API",
+    WS_URL: "wss://hjhzqsys4b.execute-api.us-east-1.amazonaws.com/prod",
 
-    ROUTES: {
-        STATS: "/monitor/stats",
-        TOPICS: "/monitor/topics",
-        CONVERSATIONS: "/monitor/conversations"
-    },
-
-    FILTERS: {
-        FROM: "fecha_desde",
-        TO: "fecha_hasta"
-    },
 
     PAGE_SIZE: 10,
 

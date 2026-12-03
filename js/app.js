@@ -16,7 +16,10 @@ const state = {
     refreshVersion: 0,
     detailVersion: 0,
     eventIds: new Set(),
-    closing: false
+    closing: false,
+    refreshing: false,
+    refreshAgain: false,
+    activeDetail: null
 };
 
 // ==================================================
@@ -428,6 +431,7 @@ function renderConversations(response) {
 
 async function openMessages(id, title) {
 
+    state.activeDetail = { id, title };
     const version = ++state.detailVersion;
     const container = $("messagesContainer");
     const dialog = $("messagesDialog");
@@ -538,12 +542,9 @@ async function openMessages(id, title) {
 
 async function refreshDashboard() {
 
+    if (state.refreshing) { state.refreshAgain = true; return; }
+    state.refreshing = true;
     const version = ++state.refreshVersion;
-
-    const button = $("btnRefresh");
-
-    button.disabled = true;
-    button.textContent = "Actualizando...";
 
     clearError();
 
@@ -611,8 +612,11 @@ async function refreshDashboard() {
 
         if (version === state.refreshVersion) {
 
-            button.disabled = false;
-            button.textContent = "Actualizar datos";
+            state.refreshing = false;
+            if (state.refreshAgain) {
+                state.refreshAgain = false;
+                refreshDashboard();
+            }
 
         }
 
@@ -718,7 +722,7 @@ function renderEvent(event) {
 
     item.className = "event-item";
 
-    const type = event.type ?? "Evento";
+    const type = [event.type ?? "Evento", event.reason].filter(Boolean).join(" · ");
 
     const time = event.timestamp
         ? formatDate(event.timestamp)
@@ -742,6 +746,9 @@ function scheduleRefresh() {
 
         resetPagination();
         refreshDashboard();
+        if (state.activeDetail && $("messagesDialog").open) {
+            openMessages(state.activeDetail.id, state.activeDetail.title);
+        }
 
     }, 350);
 
@@ -882,11 +889,6 @@ function connectWebSocket() {
 // INICIALIZACION
 // ==================================================
 
-$("btnRefresh").addEventListener(
-    "click",
-    refreshDashboard
-);
-
 $("btnCloseDialog").addEventListener("click", () => {
 
     $("messagesDialog").close();
@@ -896,6 +898,7 @@ $("btnCloseDialog").addEventListener("click", () => {
 $("messagesDialog").addEventListener("close", () => {
 
     state.detailVersion++;
+    state.activeDetail = null;
 
 });
 

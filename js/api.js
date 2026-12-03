@@ -1,114 +1,139 @@
-
 import { CONFIG } from "./config.js";
+const WEBHOOK_URL = CONFIG.API_URL;
 
-async function request(path, params = {}) {
-
-    if (!CONFIG.API_URL.startsWith("https://")) {
-        throw new Error("Configura la URL HTTP API en config.js.");
-    }
-
-    const base = CONFIG.API_URL.replace(/\/+$/, "");
-    const url = new URL(`${base}${path}`);
-
-    Object.entries(params).forEach(([key, value]) => {
-
-        if (
-            value !== undefined &&
-            value !== null &&
-            value !== ""
-        ) {
-            url.searchParams.set(key, value);
-        }
-
-    });
-
+async function post(datos, timeout) {
     const controller = new AbortController();
-
-    const timeout = setTimeout(() => {
-        controller.abort();
-    }, CONFIG.REQUEST_TIMEOUT);
-
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
-
-        const response = await fetch(url, {
-            method: "GET",
-            headers: {
-                Accept: "application/json"
-            },
-            signal: controller.signal,
-            cache: "no-store"
+        const response = await fetch(WEBHOOK_URL, {
+            method: "POST",
+            headers: { "Accept": "application/json", "Content-Type": "application/json" },
+            body: JSON.stringify(datos),
+            signal: controller.signal
         });
-
-        if (!response.ok) {
-            throw new Error(`La API devolvió HTTP ${response.status}.`);
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result || result.ok === false) {
+            throw new Error(result?.error || result?.mensaje || result?.message ||
+                `Respuesta inválida de n8n (HTTP ${response.status}).`);
         }
-
-        const data = await response.json();
-
-        if (data.ok === false) {
-            throw new Error("La API no pudo completar la consulta.");
-        }
-
-        return data;
-
+        return result;
     } catch (error) {
-
-        if (error.name === "AbortError") {
-            throw new Error("Se agotó el tiempo de espera de la API.");
-        }
-
+        if (controller.signal.aborted) throw new Error("Tiempo de espera agotado. Consulta el estado antes de repetir el envío.");
+        if (error instanceof TypeError) throw new Error("No se pudo conectar con n8n. Revisa la red y CORS.");
         throw error;
-
     } finally {
-
-        clearTimeout(timeout);
-
+        clearTimeout(timer);
     }
+}
 
+async function listMessages(id, offset = 0) {
+    const result = await post({
+        accion: "obtener_mensajes", conversation_id: id, limit: 50, offset
+    }, CONFIG.REQUEST_TIMEOUT);
+    if (!Array.isArray(result.messages)) throw new Error("Historial inválido.");
+    const total = Number(result.total ?? result.messages.length);
+    const next = offset + result.messages.length;
+    if (total > next && (!result.messages.length || Number(result.offset ?? 0) !== offset)) {
+        throw new Error("El servidor no permite recuperar todas las páginas del historial.");
+    }
+    if (offset && Number(result.offset ?? 0) !== offset) {
+        throw new Error("El servidor no aplicó el desplazamiento solicitado.");
+    }
+    return { messages: result.messages, next_cursor: next < total ? next : null };
+}
+
+async function completeHistory(id) {
+    let offset = 0;
+    const messages = [];
+    const seen = new Set();
+    for (let page = 0; page < 20; page++) {
+        const data = await listMessages(id, offset);
+        for (const m of data.messages) {
+            if (m.id == null || seen.has(m.id)) throw new Error("Historial repetido o sin identificador.");
+            seen.add(m.id);
+            messages.push(m);
+        }
+        if (data.next_cursor == null) return messages;
+        offset = data.next_cursor;
+    }
+    throw new Error("Historial superior al límite de consulta del Monitor.");
+}
+
+// Una sola lectura compartida por las tres secciones del dashboard.
+let pendingSnapshot = null;
+function snapshot() {
+    if (!pendingSnapshot) {
+        pendingSnapshot = loadSnapshot().finally(() => { pendingSnapshot = null; });
+    }
+    return pendingSnapshot;
+}
+
+async function loadSnapshot() {
+    const result = await post({ accion: "listar_conversaciones" }, CONFIG.REQUEST_TIMEOUT);
+    if (!Array.isArray(result.conversations)) throw new Error("Lista de conversaciones inválida.");
+    const conversations = result.conversations.map(c => ({ ...c }));
+    const topics = new Map();
+    const days = new Map();
+    let totalMessages = 0, questions = 0, answers = 0;
+    let index = 0;
+    async function worker() {
+        while (index < conversations.length) {
+            const c = conversations[index++];
+            const messages = await completeHistory(c.id);
+            c.total_mensajes = messages.length;
+            totalMessages += messages.length;
+            const topic = c.tema || "Sin tema";
+            topics.set(topic, (topics.get(topic) || 0) + 1);
+            for (const m of messages) {
+                if (m.rol === "user") questions++;
+                if (m.rol === "assistant") answers++;
+                const raw = String(m.creado_en || "").replace(" ", "T");
+                const date = new Date(/(?:Z|[+-]\\d{2}:\\d{2})$/i.test(raw) ? raw : raw + "Z");
+                if (!Number.isNaN(date.getTime())) {
+                    const day = date.toISOString().slice(0, 10);
+                    days.set(day, (days.get(day) || 0) + 1);
+                }
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, conversations.length) }, worker));
+    return {
+        conversations,
+        stats: {
+            total_conversaciones: conversations.length, total_mensajes: totalMessages,
+            preguntas: questions, respuestas: answers
+        },
+        actividad_diaria: [...days].sort(([a], [b]) => a.localeCompare(b))
+            .map(([fecha_utc, mensajes]) => ({ fecha_utc, mensajes })),
+        temas: [...topics].sort(([a], [b]) => a.localeCompare(b))
+            .map(([tema, conversaciones]) => ({ tema, conversaciones }))
+    };
 }
 
 export const API = {
-
-    getStats() {
-
-        return request(CONFIG.ROUTES.STATS);
-
+    async getStats() {
+        const { stats, actividad_diaria } = await snapshot();
+        return { stats, actividad_diaria };
     },
-
-    getTopics() {
-
-        return request(CONFIG.ROUTES.TOPICS);
-
+    async getTopics() {
+        const { temas } = await snapshot();
+        return { temas };
     },
-
-    getConversations(filters = {}, cursor = null) {
-
-        return request(CONFIG.ROUTES.CONVERSATIONS, {
-
-            limit: CONFIG.PAGE_SIZE,
-            cursor,
-            tema_id: filters.tema,
-
-            [CONFIG.FILTERS.FROM]: filters.desde,
-
-            [CONFIG.FILTERS.TO]: filters.hasta
-
+    async getConversations(filters = {}, cursor = null) {
+        const { conversations } = await snapshot();
+        const filtered = conversations.filter(c => {
+            const day = String(c.creada_en || "").slice(0, 10);
+            return (!filters.tema || String(c.tema_id) === String(filters.tema)) &&
+                (!filters.desde || day >= filters.desde) &&
+                (!filters.hasta || day <= filters.hasta);
         });
-
+        const offset = Number(cursor || 0);
+        return {
+            conversations: filtered.slice(offset, offset + CONFIG.PAGE_SIZE),
+            next_cursor: offset + CONFIG.PAGE_SIZE < filtered.length ? offset + CONFIG.PAGE_SIZE : null
+        };
     },
-
-    getMessages(conversationId, cursor = null) {
-
-        const id = encodeURIComponent(conversationId);
-
-        return request(
-            `${CONFIG.ROUTES.CONVERSATIONS}/${id}/messages`,
-            {
-                limit: 50,
-                cursor
-            }
-        );
-
+    getMessages(id, cursor = null) {
+        return listMessages(id, Number(cursor || 0));
     }
-
 };

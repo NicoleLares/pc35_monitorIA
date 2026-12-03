@@ -29,7 +29,7 @@ Aplicación web de monitoreo para una plataforma conversacional con inteligencia
 
 ## Configuración
 
-Configurar las URL de API Gateway HTTP y WebSocket en `js/config.js`.
+Configurar el webhook de producción n8n y WebSocket en `js/config.js`. El Monitor consulta `listar_conversaciones` y `obtener_mensajes` vía POST. Calcula indicadores globales sobre la lista devuelta por el webhook (puede estar limitada por el backend); los filtros se aplican a la tabla, no a los indicadores. Si el historial requiere más páginas, envía `offset` y `limit` y verifica que el servidor los respete. No usa rutas `/monitor/*` que no estén desplegadas.
 
 Ejecutar la aplicación mediante Live Server o GitHub Pages.
 
@@ -41,4 +41,4 @@ Este proyecto utiliza la modalidad DEMO simplificada. No requiere Cognito, JWT n
 
 ## Estado del proyecto
 
-En desarrollo. Pendiente de validar la integración con las API desplegadas en AWS y las pruebas de aceptación.
+Adaptado al contrato probado en PowerShell; pendiente de prueba real en navegador, CORS y GitHub Pages.
